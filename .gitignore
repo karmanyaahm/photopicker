@@ -1,0 +1,21 @@
+data/
+cache/
+__pycache__/
+result
+photopicker-data/
+
+# never commit photos or videos
+*.[jJ][pP][gG]
+*.[jJ][pP][eE][gG]
+*.[pP][nN][gG]
+*.[wW][eE][bB][pP]
+*.[gG][iI][fF]
+*.[hH][eE][iI][cCfF]
+*.[dD][nN][gG]
+*.[mM][pP]4
+*.[mM][oO][vV]
+*.[mM]4[vV]
+*.[wW][eE][bB][mM]
+*.[mM][kK][vV]
+*.3[gG][pP]
+*.[aA][vV][iI]

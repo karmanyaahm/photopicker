@@ -1,0 +1,46 @@
+# photopicker
+
+my friend @arnav-joshi asked me to pick my 10 favorite photos of college, so i vibecoded a tool to filter through 856 photos that were contenders
+
+It runs on your own computer and opens a dashboard in your browser. Your photos are never uploaded, changed or copied.
+
+## Run it
+
+```bash
+git clone https://github.com/karmanyaahm/photopicker
+cd photopicker
+nix run . -- /path/to/photos
+```
+
+Without nix, you need Python 3.10+, Pillow, and ffmpeg for videos. HEIC photos also need pillow-heif.
+
+```bash
+python3 photopicker.py /path/to/photos
+```
+
+## Ways to get 10
+
+Each button makes a new set of 10 in date order. Every set is kept.
+
+| Mode | What it does |
+| --- | --- |
+| Totally random | Every photo has the same chance. |
+| Chronological fair | Splits the timeline into 10 slices with equal numbers of photos and takes one from each. |
+| One per event | Like chronological fair, but over events, with at most one photo from each. Three hours without a photo starts a new event. If there are fewer than 10 events, some give a second photo. |
+| Equal time | One per equally long stretch of time, so quiet weeks count as much as busy ones. |
+| Category quotas | You sort photos into categories and set how many come from each. |
+| Face-off | You choose between two photos at a time until there is a top 10. |
+
+**Collapse bursts** works with every mode. Photos taken within 5 seconds of each other then share one chance.
+
+## Other things it does
+
+- **Lock** a photo in any set and it goes into every new set.
+- **Star** a photo as a note to yourself. It doesn't affect the sets.
+- **Videos** show as a grid of 4 frames, one from each quarter. Pick any frames you like and each one counts as its own photo.
+
+## What it saves
+
+Your sets and choices go in `data/` and small JPEG thumbnails in `cache/`, both next to the code and ignored by git. The dashboard shows the size of the cache. You can delete `cache/` at any time.
+
+If you use `nix run github:karmanyaahm/photopicker` without cloning, they go in `photopicker-data/` in the current folder.
