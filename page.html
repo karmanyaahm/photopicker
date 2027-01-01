@@ -34,8 +34,11 @@ figure{margin:0;max-width:100%}
 figcaption{font-size:12px;color:#aaa;margin-top:6px}
 .tools{display:flex;gap:6px;margin-top:8px}
 .tools button,.tools select,.bar button,.bar select,.cell button{border:0;border-radius:6px;padding:4px 9px;font-size:13px;background:#36363d;color:#fff}
-.on .tools .lock,.bar .held{background:var(--lock);color:#111;font-weight:650}
+.on .tools .lock,.bar .held,.cell .held{background:var(--lock);color:#111;font-weight:650}
 .starred .tools .star,.bar .lit{background:var(--star);color:#111;font-weight:650}
+.banned .pic{opacity:.3}.banned .tools .ban,.bar .out{background:#ff7b7b;color:#111;font-weight:650}
+.burst{display:flex;gap:6px;align-items:center;font-size:12px;color:#ccc;margin-top:8px}
+.burst button{border:0;border-radius:6px;padding:2px 10px;font-size:15px;background:#36363d;color:#fff}
 .gone{width:140px;color:#aaa;cursor:default}
 .empty,p{color:#aaa}
 .bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
@@ -60,8 +63,8 @@ h3{font-size:14px;margin:18px 0 8px}
 #catrows input{background:#2a2a2f;color:#fff;border:1px solid #555;border-radius:6px;padding:6px 9px;min-width:0}
 #catrows input[type=text]{flex:1}#catrows input[type=number]{width:64px}
 #pair{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:14px 0}
-#pair button{padding:0;border:3px solid transparent;border-radius:8px;background:#000;height:58vh;overflow:hidden}
-#pair button:hover{border-color:var(--c)}
+#pair div>button{padding:0;border:3px solid transparent;border-radius:8px;background:#000;height:58vh;overflow:hidden}
+#pair div>button:hover{border-color:var(--c)}
 #pair img{width:100%;height:100%;object-fit:contain;display:block}
 #pair p{margin:6px 0 0;font-size:13px;text-align:center}
 </style>
@@ -78,7 +81,7 @@ h3{font-size:14px;margin:18px 0 8px}
 <main><section id="locked"><h2></h2><div class="row"></div></section>
 <div id="sets"></div>
 <div id="all" hidden><div class="bar" style="margin-bottom:16px"><label>Show <select id="filter"></select></label><span id="shown"></span></div>
-<p>Open a photo and press 1–9 to set its category and go to the next one, 0 to clear it, S to star, L to lock.</p><div class="row"></div></div>
+<p>Open a photo and press 1–9 to set its category and go to the next one, 0 to clear it, S to star, L to lock, B to ban, ↑ ↓ to see the rest of its burst. Banned photos are left out of everything, but the files are not deleted. Choose “banned” above to bring them back.</p><div class="row"></div></div>
 <section id="faceoff" class="faceoff" hidden><h2><span class="badge">Face-off</span><span id="left"></span></h2>
 <div class="bar"><label>Choose between <select id="source"><option value="sets">photos in any set</option>
 <option value="starred">starred photos</option><option value="all">all photos</option></select></label>
@@ -86,12 +89,12 @@ h3{font-size:14px;margin:18px 0 8px}
 <div id="pair"></div><h3 id="rankhead"></h3><div class="row" id="ranked"></div></section></main>
 
 <dialog id="view" class="full"><img alt=""><div class="bar"><button data-step="-1">← Previous</button><span id="when"></span>
-<button id="hold"></button><button id="note"></button><select id="cat" aria-label="Category"></select>
+<span id="viewburst"></span><button id="hold"></button><button id="note"></button><button id="out"></button><select id="cat" aria-label="Category"></select>
 <button data-step="1">Next →</button><button data-close>Close</button></div></dialog>
 <dialog id="frames" class="full"><div>
 <img id="peek" alt="Frame at the slider position"><input type="range" id="seek" min="0" aria-label="Position in video">
 <div class="bar"><button data-by="-1000">−1 s</button><button data-by="-100">−0.1 s</button><span id="pos"></span>
-<button data-by="100">+0.1 s</button><button data-by="1000">+1 s</button><button class="main" id="add"></button>
+<button data-by="100">+0.1 s</button><button data-by="1000">+1 s</button><button class="main" id="add"></button><button id="addlock"></button>
 <button data-close style="margin-left:auto">Done</button></div>
 <p>Each picked frame counts as its own photo, in place of the whole video. With none picked, the video counts as one photo.</p>
 <div role="alert"></div>
@@ -102,14 +105,20 @@ h3{font-size:14px;margin:18px 0 8px}
 <button id="savecats" class="main">Save</button><button data-close>Cancel</button></div></dialog>
 <script>
 const $=q=>document.querySelector(q),$$=q=>[...document.querySelectorAll(q)];
-let media={},skipped={},state,cache=0,tab='sets',view=[],at=0,vid,quarters=[];
+let media={},burst={},skipped={},state,cache=0,tab='sets',view=[],at=0,vid,quarters=[];
 const NAMES={random:'Totally random',fair:'Chronological fair',event:'One per event',time:'Equal time',category:'Category quotas',faceoff:'Face-off'};
 const date=t=>new Date(t*1000).toLocaleString([],{dateStyle:'medium',timeStyle:'short'});
 const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e};
 const button=(cls,text,click)=>{const b=el('button',cls,text);b.onclick=click;return b};
 const count=(n,word)=>`${n} ${word}${n===1?'':'s'}`;
 const size=b=>b<1e6?`${Math.round(b/1e3)} KB`:b<1e9?`${(b/1e6).toFixed(1)} MB`:`${(b/1e9).toFixed(2)} GB`;
-const locked=id=>state.locked.includes(id),starred=id=>state.starred.includes(id);
+// A tile stands for an original photo in a place: a set's number, or '' anywhere else.
+// Scrolling shows another photo of its burst there; the original is remembered.
+const shifts=place=>(place===''?state.shifts:state.sets[place].shifts)||{};
+const shown=(orig,place='')=>{const o=shifts(place)[orig]?.photo;return o&&media[o]?o:orig};
+const lockOf=id=>state.locked.find(l=>shown(l)===id),locked=id=>lockOf(id)!=null,starred=id=>state.starred.includes(id);
+const banned=id=>state.banned.includes(id)||state.banned.includes(id.split('-')[0]); // a banned video takes its frames along
+const BAN='Leaves it out of new sets and the face-off. The file is not deleted';
 const owntag=id=>state.tags[id]||state.tags[id.split('-')[0]]||'';
 const clock=ms=>`${Math.floor(ms/60000)}:${(Math.floor(ms/100)%600/10).toFixed(1).padStart(4,'0')}`;
 function info(id){ // photo, whole video or video frame
@@ -119,7 +128,6 @@ function info(id){ // photo, whole video or video frame
 }
 function fail(text){$$('[role=alert]').forEach(e=>e.textContent=text);if(text&&$('#view').open)$('#when').textContent=text}
 async function call(url,data){
-  fail('');
   try{
     const r=await fetch(url,data&&{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
     const j=await r.json();
@@ -127,7 +135,64 @@ async function call(url,data){
     return j;
   }catch(e){fail(e instanceof TypeError?'Cannot reach the script. Is it still running?':e.message)}
 }
-async function post(url,data){const j=await call(url,data);if(j)state=j;return !!j}
+async function post(url,data){fail('');await flush();const j=await call(url,data);if(j)state=j;return !!j}
+
+// ---- swapping within a burst
+const unsaved=new Map();let saving=null;
+function flush(){ // save swaps in order; the page already shows them
+  return saving??=(async()=>{
+    while(unsaved.size){const [k,d]=unsaved.entries().next().value;unsaved.delete(k);
+      const j=await call('/api/shift',d);if(j&&!unsaved.size)state=j}
+  })().finally(()=>{saving=null;marks()});
+}
+function choices(orig,place){ // the burst, without banned photos and ones already shown in the same place
+  const all=burst[orig];if(!all)return [];
+  const now=shown(orig,place),near=place!==''?state.sets[place].photos:state.locked.includes(orig)?state.locked:[];
+  const used=new Set(near.filter(i=>i!==orig).map(i=>shown(i,place)));
+  return all.filter(i=>i===now||!banned(i)&&!used.has(i));
+}
+let later;
+function swap(orig,place,by){
+  const list=choices(orig,place),to=list[list.indexOf(shown(orig,place))+by];
+  if(!to)return;
+  const s=place===''?state.shifts:state.sets[place].shifts??={};
+  if(to===orig)delete s[orig];else s[orig]={photo:to,seconds:media[to].time-media[orig].time};
+  unsaved.set(place+' '+orig,{id:orig,to,set:place===''?null:+place});
+  clearTimeout(later);later=setTimeout(flush,250);
+  marks();
+  if($('#view').open)show();warm(orig,place);
+}
+function warm(orig,place){ // have the neighbors ready
+  const list=choices(orig,place),at=list.indexOf(shown(orig,place));
+  for(const i of [list[at-1],list[at+1]])if(i)new Image().src='/thumb/'+i;
+}
+function burstBar(orig,place){
+  const b=el('div','burst');b.title='Scroll over the photo to see the others in this burst';
+  b.append(button('','‹',()=>swap(orig,place,-1)),el('span'),button('','›',()=>swap(orig,place,1)));
+  b.children[0].setAttribute('aria-label','Earlier in burst');b.children[2].setAttribute('aria-label','Later in burst');return b;
+}
+function drawBurst(b,orig,place){
+  const list=choices(orig,place),now=shown(orig,place),at=list.indexOf(now),s=media[orig]&&media[now].time-media[orig].time;
+  b.hidden=list.length<2;if(b.hidden)return;
+  b.children[1].textContent=`${at+1} of ${list.length} in burst`+(now===orig?'':` · ${s<0?'−':'+'}${Math.abs(s).toFixed(1)} s`);
+  b.children[0].disabled=!at;b.children[2].disabled=at===list.length-1;
+}
+// The wheel swaps only after the mouse has moved onto a photo, so scrolling the page past photos never does.
+let armed=null,turned=0,lastTurn=0;
+const spot=e=>{const h=e.target.closest?.('.pic,#pair div>button,#view img')?.closest('[data-orig]');return h&&choices(h.dataset.orig,h.dataset.place).length>1?h:null};
+addEventListener('mousemove',e=>{
+  if(!e.movementX&&!e.movementY)return;
+  const h=spot(e),key=h&&h.dataset.place+' '+h.dataset.orig;if(key!==armed){armed=key;turned=0;if(h)warm(h.dataset.orig,h.dataset.place)}
+},{passive:true});
+addEventListener('scroll',()=>{if(!$('dialog[open]'))armed=null},{passive:true});
+addEventListener('wheel',e=>{
+  const h=spot(e);if(!h||e.ctrlKey||h.id!=='view'&&armed!==h.dataset.place+' '+h.dataset.orig)return;
+  e.preventDefault();
+  const d=(Math.abs(e.deltaX)>Math.abs(e.deltaY)?e.deltaX:e.deltaY)*(e.deltaMode?40:1),now=performance.now();
+  if(now-lastTurn>400||turned*d<0)turned=0;
+  lastTurn=now;turned+=d;
+  if(Math.abs(turned)>=50){swap(h.dataset.orig,h.dataset.place,Math.sign(turned));turned=0}
+},{passive:false});
 
 // ---- thumbnails: load only what is on screen, 3 at a time, so buttons stay quick
 const visible=new Set();let loading=0,sizing;
@@ -144,19 +209,20 @@ function pump(){
 function lazy(i,src){i.dataset.src=src;watch.observe(i)}
 
 // ---- one photo with its buttons
-function tile(id,list){
-  const p=info(id),f=el('figure');f.dataset.id=id;
+function tile(orig,list,place='',rank=''){
+  const id=shown(orig,place),p=info(id),f=el('figure');Object.assign(f.dataset,{id,orig,place,rank});
   const b=el('button','pic'+(p?'':' gone'),p?null:'No longer in folder');
   if(p){
     b.style.aspectRatio=p.ratio;b.title=p.name;
     const i=el('img');lazy(i,'/thumb/'+id);i.alt=p.label;b.append(i);
-    b.onclick=()=>open(list.filter(info),id);
+    b.onclick=()=>open(list.filter(info),orig,place);
   }
-  const t=el('div','tools');t.append(button('lock','',()=>toggle(id)),button('star','',()=>star(id)));f.append(b,t);
+  const t=el('div','tools');t.append(button('lock','',()=>toggle(f.dataset.id)),button('star','',()=>star(f.dataset.id)),button('ban','',()=>ban(f.dataset.id)));f.append(b);
+  if(burst[orig])f.append(burstBar(orig,place));f.append(t);
   if(p){
     if(p.video)t.append(button('pick','',()=>pickFrames(p.pid)));
-    const c=el('select','cat');c.setAttribute('aria-label','Category');c.onchange=()=>tag(id,c.value);t.append(c);
-    f.append(el('figcaption','',p.label));
+    const c=el('select','cat');c.setAttribute('aria-label','Category');c.onchange=()=>tag(f.dataset.id,c.value);t.append(c);
+    f.append(el('figcaption','',rank+p.label));
   }
   return f;
 }
@@ -170,14 +236,29 @@ function options(select,id){
 }
 function marks(){ // locks, stars and categories are shared, so repaint them everywhere at once
   $$('figure').forEach(f=>{
+    const {orig,place,rank}=f.dataset,see=shown(orig,place),bar=f.querySelector('.burst');
+    if(see!==f.dataset.id){ // another photo of the burst is shown here now
+      const p=info(see),i=f.querySelector('.pic img');f.dataset.id=see;
+      if(i){i.parentNode.style.aspectRatio=p.ratio;i.parentNode.title=p.name;i.alt=p.label;i.dataset.src='/thumb/'+see;if(i.src)i.src=i.dataset.src}
+      f.querySelector('figcaption').textContent=rank+p.label;
+    }
+    if(bar)drawBurst(bar,orig,place);
     const id=f.dataset.id,on=locked(id),s=starred(id),l=f.querySelector('.lock'),t=f.querySelector('.star');
     f.classList.toggle('on',on);l.textContent=on?'Unlock':'Lock';l.setAttribute('aria-pressed',on);
     l.hidden=!on&&(!media[id.split('-')[0]]||!!state.frames[id]);
     f.classList.toggle('starred',s);t.textContent=s?'★ Starred':'☆ Star';t.setAttribute('aria-pressed',s);
     t.hidden=!s&&!media[id.split('-')[0]];
+    const x=banned(id),b=f.querySelector('.ban');b.title=BAN;
+    f.classList.toggle('banned',x);b.textContent=x?'Unban':'Ban';b.setAttribute('aria-pressed',x);b.hidden=!x&&!media[id.split('-')[0]];
+    if(x)l.hidden=true;
     const k=f.querySelector('.pick'),n=state.frames[id.split('-')[0]]?.length,c=f.querySelector('.cat');
     if(k)k.textContent=n?`${count(n,'frame')} picked`:'Pick frames';
     if(c)options(c,id);
+  });
+  $$('#pair>div').forEach(d=>{
+    const see=shown(d.dataset.orig),i=d.querySelector('img');
+    if(see!==d.dataset.id){d.dataset.id=see;i.src='/peek/'+see;i.alt=d.querySelector('.label').textContent=info(see).label}
+    drawBurst(d.querySelector('.burst'),d.dataset.orig,'');
   });
   $('#bursts').checked=state.bursts;counts();
 }
@@ -185,13 +266,13 @@ function counts(){
   let photos=0,videos=0,frames=0;
   for(const [id,p] of Object.entries(media))p.ms==null?photos++:(videos++,frames+=state.frames[id]?.length||0);
   $('#info').textContent=[count(photos,'photo'),videos&&count(videos,'video'),frames&&`${count(frames,'frame')} picked`,
-    skipped.heic&&`${skipped.heic} HEIC skipped`,skipped.video&&`${count(skipped.video,'video')} skipped (needs ffmpeg)`,
+    state.banned.filter(info).length&&`${state.banned.filter(info).length} banned`,skipped.heic&&`${skipped.heic} HEIC skipped`,skipped.video&&`${count(skipped.video,'video')} skipped (needs ffmpeg)`,
     skipped.broken&&`${skipped.broken} unreadable`,`Cache ${size(cache)}`].filter(Boolean).join(' · ');
 }
 function drawLocked(){
-  const ids=state.locked.slice().sort((a,b)=>(info(a)?.time??0)-(info(b)?.time??0));
+  const ids=state.locked.slice().sort((a,b)=>(info(shown(a))?.time??0)-(info(shown(b))?.time??0));
   $('#locked h2').replaceChildren(el('span','badge','Locked'),`${ids.filter(info).length} of 10`,
-    el('small','','These go into every new set'));
+    el('small','','Your picks so far. New sets only use other photos'));
   $('#locked .row').replaceChildren(...ids.map(i=>tile(i,ids)));
   $('#locked').hidden=!ids.length;
 }
@@ -200,10 +281,22 @@ async function keepPlace(change){ // the locked row above can grow or shrink
   change();if(scrollY>y)scrollBy(0,above()-y);
 }
 async function toggle(id){
-  if(!await post('/api/lock',{id,on:!locked(id)}))return;
+  if(!await post('/api/lock',{id:lockOf(id)??id,on:!locked(id)}))return;
   keepPlace(()=>{drawLocked();marks()});if($('#view').open)controls();if(tab==='faceoff')drawFaceoff();
 }
 async function star(id){if(await post('/api/star',{id,on:!starred(id)})){marks();if($('#view').open)controls()}}
+async function ban(id){ // a frame of a banned video is unbanned by unbanning the video
+  const on=!banned(id),what=on||state.banned.includes(id)?id:id.split('-')[0];
+  if(!await post('/api/ban',{id:what,on}))return false;
+  keepPlace(()=>{drawLocked();marks()});
+  if($('#view').open)show();
+  if(tab==='all'){ // drop photos that no longer belong in this list
+    const keep=$('#filter').value==='banned';
+    $$('#all figure').forEach(f=>{if(banned(f.dataset.id)!==keep)f.remove()});
+    $('#shown').textContent=`${$$('#all figure').length} shown`;
+  }
+  if($('#view').open)controls();if(tab==='faceoff')await drawFaceoff();return true;
+}
 async function tag(id,cat){const ok=await post('/api/tag',{id,cat:cat||null});marks();if($('#view').open)controls();return ok}
 
 // ---- tabs
@@ -211,7 +304,7 @@ function setCard(s,n){
   const c=el('section',s.mode),h=el('h2'),r=el('div','row');
   h.append(el('span','',`Set ${n+1}`),el('span','badge',NAMES[s.mode]),
     el('small','',date(s.time)+(s.bursts?' · bursts collapsed':'')));
-  r.append(...s.photos.map(i=>tile(i,s.photos)));c.append(h,r);return c;
+  r.append(...s.photos.map(i=>tile(i,s.photos,String(n))));c.append(h,r);return c;
 }
 function drawSets(){
   $('#sets').replaceChildren(...state.sets.map(setCard).reverse());
@@ -223,12 +316,12 @@ function addedSet(){
 }
 function drawAll(){
   const f=$('#filter'),old=f.value||'all';
-  f.replaceChildren(...[['all','everything'],['photos','photos only'],['videos','videos only'],['starred','starred'],['none','no category'],
+  f.replaceChildren(...[['all','everything'],['photos','photos only'],['videos','videos only'],['starred','starred'],['none','no category'],['banned','banned'],
     ...state.cats.map(c=>['c'+c.id,c.name])].map(([v,t])=>new Option(t,v)));
   f.value=old;if(!f.value)f.value='all';
-  const v=f.value,test={all:()=>true,photos:i=>!info(i).video,videos:i=>info(i).video&&!info(i).frame,starred,none:i=>!owntag(i)}[v]||(i=>'c'+owntag(i)===v);
+  const v=f.value,test={all:()=>true,photos:i=>!info(i).video,videos:i=>info(i).video&&!info(i).frame,starred,none:i=>!owntag(i),banned:()=>true}[v]||(i=>'c'+owntag(i)===v);
   const ids=[...new Set([...Object.keys(media).flatMap(i=>[i,...(state.frames[i]||[]).map(ms=>`${i}-${ms}`)]),
-    ...state.starred.filter(info)])].filter(test).sort((a,b)=>info(a).time-info(b).time);
+    ...state.starred.filter(info),...state.banned.filter(info)])].filter(i=>banned(i)===(v==='banned')&&test(i)).sort((a,b)=>info(a).time-info(b).time);
   $('#shown').textContent=`${ids.length} shown`;
   $('#all .row').replaceChildren(...ids.map(i=>tile(i,ids)));marks();
 }
@@ -242,27 +335,36 @@ $$('[data-tab]').forEach(b=>b.onclick=()=>showTab(b.dataset.tab));
 $('#filter').onchange=drawAll;
 
 // ---- large view
-function open(list,id){view=list;at=list.indexOf(id);$('#view').showModal();show()}
-function show(){$('#view img').src='/large/'+view[at];controls()}
+let where='';const current=()=>shown(view[at],where);
+function open(list,orig,place){view=list;where=place;at=list.indexOf(orig);$('#view').showModal();show()}
+function show(){
+  Object.assign($('#view').dataset,{orig:view[at],place:where});
+  $('#viewburst').replaceChildren(...burst[view[at]]?[burstBar(view[at],where)]:[]);
+  $('#view img').src='/large/'+current();controls();
+}
 function controls(){
-  const id=view[at],l=locked(id),s=starred(id);
+  const bar=$('#viewburst .burst');if(bar)drawBurst(bar,view[at],where);
+  const id=current(),l=locked(id),s=starred(id);
   $('#when').textContent=`${at+1} of ${view.length} · ${info(id).label}`;
-  $('#hold').textContent=l?'Unlock':'Lock';$('#hold').className=l?'held':'';$('#hold').hidden=!l&&!!state.frames[id];
+  $('#hold').textContent=l?'Unlock':'Lock';$('#hold').className=l?'held':'';$('#hold').hidden=banned(id)||!l&&!!state.frames[id];
+  $('#out').textContent=banned(id)?'Unban':'Ban';$('#out').className=banned(id)?'out':'';$('#out').title=BAN;
   $('#note').textContent=s?'★ Starred':'☆ Star';$('#note').className=s?'lit':'';options($('#cat'),id);
 }
 const step=d=>{at=(at+d+view.length)%view.length;show()};
 $$('[data-step]').forEach(b=>b.onclick=()=>step(+b.dataset.step));
-$('#hold').onclick=()=>toggle(view[at]);$('#note').onclick=()=>star(view[at]);$('#cat').onchange=()=>tag(view[at],$('#cat').value);
+$('#hold').onclick=()=>toggle(current());$('#note').onclick=()=>star(current());$('#out').onclick=()=>ban(current());$('#cat').onchange=()=>tag(current(),$('#cat').value);
 $('#view').onkeydown=async e=>{
   if(e.ctrlKey||e.metaKey||e.altKey||e.repeat&&!e.key.startsWith('Arrow'))return;
   if(e.target.id==='cat'&&!/^\d$/.test(e.key))return;
-  const id=view[at],cat=state.cats[e.key-1];
+  const id=current(),cat=state.cats[e.key-1];
   if(e.key==='ArrowLeft')step(-1);
   else if(e.key==='ArrowRight')step(1);
+  else if(e.key==='ArrowUp'||e.key==='ArrowDown'){e.preventDefault();swap(view[at],where,e.key==='ArrowUp'?-1:1)}
   else if(e.key==='l'&&!$('#hold').hidden)toggle(id);
   else if(e.key==='s')star(id);
+  else if(e.key==='b'){if(await ban(id)&&banned(id)&&current()===id&&at<view.length-1)step(1)}
   else if(e.key==='0'){e.preventDefault();tag(id,null)}
-  else if(cat){e.preventDefault();if(await tag(id,cat.id)&&view[at]===id&&at<view.length-1)step(1)}
+  else if(cat){e.preventDefault();if(await tag(id,cat.id)&&current()===id&&at<view.length-1)step(1)}
 };
 $$('[data-close]').forEach(b=>b.onclick=()=>b.closest('dialog').close());
 
@@ -280,11 +382,22 @@ function drawFrames(){
   $('#pos').textContent=`${clock(ms)} of ${clock(media[vid].ms)}`;
   $('#add').textContent=mine.includes(ms)?'Remove this frame':'Pick this frame';
   $('#add').onclick=()=>setFrame(ms,!mine.includes(ms));
+  lockButton($('#addlock'),ms);
+}
+function lockButton(b,ms){
+  const on=locked(`${vid}-${ms}`);b.className=on?'held':'';
+  b.textContent=on?'Unlock':(state.frames[vid]||[]).includes(ms)?'Lock':'Pick and lock';b.onclick=()=>lockFrame(ms);
+}
+async function lockFrame(ms){ // picks the frame first if needed; it stays picked if all 10 spots are taken
+  const id=`${vid}-${ms}`,on=!locked(id);
+  if(on&&!(state.frames[vid]||[]).includes(ms)&&!await post('/api/frame',{id:vid,ms,on:true}))return;
+  await post('/api/lock',{id,on});drawCells();drawLocked();marks();
 }
 function cell(ms){
   const on=(state.frames[vid]||[]).includes(ms),c=el('div','cell'),i=el('img');
   lazy(i,`/thumb/${vid}-${ms}`);i.alt=`Frame at ${clock(ms)}`;i.style.aspectRatio=media[vid].ratio;i.onclick=()=>seek(ms);
-  c.append(i,button('',(on?'Remove ':'Pick ')+clock(ms),()=>setFrame(ms,!on)));return c;
+  c.append(i,button('',(on?'Remove ':'Pick ')+clock(ms),()=>setFrame(ms,!on)));
+  const l=el('button');lockButton(l,ms);l.style.marginLeft='6px';c.append(l);return c;
 }
 function drawCells(){
   const mine=state.frames[vid]||[];
@@ -331,11 +444,11 @@ async function drawFaceoff(){
   match=m;const need=10-m.locked.length,done=!m.pair;
   $('#left').textContent=!m.items?'Nothing to choose between here yet.':done?'Finished':`About ${count(m.left,'choice')} left between ${count(m.items,'photo')}`;
   $('#pair').replaceChildren(...(m.pair||[]).map((id,k)=>{
-    const d=el('div'),b=button('','',()=>choose(k)),i=el('img');i.src='/peek/'+id;i.alt=info(id).label;
-    b.style.width='100%';b.append(i);d.append(b,el('p','',info(id).label));return d}));
+    const see=shown(id),d=el('div'),b=button('','',()=>choose(k)),i=el('img');Object.assign(d.dataset,{orig:id,place:'',id:see});i.src='/peek/'+see;i.alt=info(see).label;
+    b.style.width='100%';b.append(i);const p=el('p','tools'),x=button('','Ban',()=>ban(d.dataset.id));p.append(el('span','label',info(see).label),burstBar(id,''));p.style.flexWrap='wrap';p.style.justifyContent='center';p.style.alignItems='center';x.title=BAN;p.append(x);d.append(b,p);return d}));
   $('#undo').disabled=!m.undo;$('#savetop').hidden=!done||!m.ranked.length;
   $('#rankhead').textContent=m.locked.length?`Top ${need} so far, plus ${m.locked.length} locked`:'Top 10 so far';
-  $('#ranked').replaceChildren(...m.ranked.map((id,k)=>{const t=tile(id,m.ranked);t.querySelector('figcaption').prepend(`#${k+1} · `);return t}));
+  $('#ranked').replaceChildren(...m.ranked.map((id,k)=>tile(id,m.ranked,'',`#${k+1} · `)));
   marks();
 }
 async function choose(k){
@@ -359,5 +472,5 @@ $$('header .go').forEach(b=>b.onclick=async()=>{
   $$('header .go').forEach(x=>x.disabled=false);
 });
 $('#bursts').onchange=async()=>{await post('/api/bursts',{on:$('#bursts').checked});marks();if(tab==='faceoff')drawFaceoff()};
-call('/api/all').then(d=>{if(!d)return;media=d.media;state=d.state;skipped=d.skipped;drawSets();drawLocked();showTab('sets')});
+call('/api/all').then(d=>{if(!d)return;media=d.media;for(const b of d.bursts)for(const i of b)burst[i]=b;state=d.state;skipped=d.skipped;drawSets();drawLocked();showTab('sets')});
 </script></html>

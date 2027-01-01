@@ -33,8 +33,8 @@ except ImportError:
 
 # ---------- picking ----------
 #
-# Every mode gets the items oldest first, the locked ones, and a Context, and
-# returns the chosen items. Locked items are always in, and use up their slot.
+# Every mode gets more than 10 items, oldest first, and a Context, and returns 10
+# of them. Locked photos are already chosen, so they are never offered to a mode.
 
 EVENT_GAP = 3 * 3600    # a quiet gap this long starts a new event
 BURST_GAP = 5           # photos this close together are one burst
@@ -59,48 +59,36 @@ def split(items, is_break):
     return groups
 
 
-def one_per_group(groups, locked):
+def one_per_group(groups):
     """At most one item per group, with the chosen groups spread over the timeline.
 
     Only when there are fewer than 10 groups do some give a second item."""
-    need = SIZE - len(locked)
-    taken = [len(locked.intersection(g)) for g in groups]
-    left = [[i for i in g if i not in locked] for g in groups]
-    out = set(locked)
     if len(groups) >= SIZE:
-        empty = [s for s in slices(range(len(groups)), SIZE) if not any(taken[g] for g in s)]
-        turns = [[random.choice(s) for s in random.sample(empty, need)]]
-    else:
-        turns = iter(lambda: [g for g in range(len(groups)) if left[g] and taken[g] == min(
-            taken[h] for h in range(len(groups)) if left[h])], None)
-    for turn in turns:
-        for g in random.sample(turn, min(need, len(turn))):
-            pick = random.choice(left[g])
-            left[g].remove(pick)
-            out.add(pick)
-            taken[g] += 1
-            need -= 1
-        if not need or not any(left):
-            return out
+        return {random.choice(random.choice(s)) for s in slices(groups, SIZE)}
+    left, out = [random.sample(g, len(g)) for g in groups], set()
+    while len(out) < SIZE:    # one from every group per round, until there are 10
+        left = [g for g in left if g]
+        for g in random.sample(left, min(len(left), SIZE - len(out))):
+            out.add(g.pop())
     return out
 
 
-def pick_random(ids, locked, ctx):
-    """Every unlocked item has the same chance."""
-    return locked | set(random.sample([i for i in ids if i not in locked], SIZE - len(locked)))
+def pick_random(ids, ctx):
+    """Every item has the same chance."""
+    return set(random.sample(ids, SIZE))
 
 
-def pick_fair(ids, locked, ctx):
+def pick_fair(ids, ctx):
     """One from each of 10 slices holding equal numbers of items."""
-    return one_per_group(slices(ids, SIZE), locked)
+    return one_per_group(slices(ids, SIZE))
 
 
-def pick_event(ids, locked, ctx):
+def pick_event(ids, ctx):
     """Chronological fair over events instead of items, one item per event."""
-    return one_per_group(split(ids, lambda a, b: ctx.when(b) - ctx.when(a) > EVENT_GAP), locked)
+    return one_per_group(split(ids, lambda a, b: ctx.when(b) - ctx.when(a) > EVENT_GAP))
 
 
-def pick_time(ids, locked, ctx):
+def pick_time(ids, ctx):
     """One per stretch of time, all stretches equally long.
 
     Stretches with nothing in them are ignored, so they are made shorter until
@@ -111,22 +99,18 @@ def pick_time(ids, locked, ctx):
         width = (end - start) / count
         groups = split(ids, lambda a, b: width and int((ctx.when(a) - start) / width) != int((ctx.when(b) - start) / width))
         if len(groups) >= SIZE or width < 1:
-            return one_per_group(groups, locked)
+            return one_per_group(groups)
         count += max(1, count // 10)
 
 
-def pick_category(ids, locked, ctx):
+def pick_category(ids, ctx):
     """The number you set for each category, at random within it.
 
     If that leaves gaps, uncategorized items fill them, then any others."""
-    room, out, slots = SIZE - len(locked), set(locked), []
+    out = set()
     for cat in ctx.cats:
-        have = sum(ctx.tag(i) == cat['id'] for i in locked)
-        slots += [cat['id']] * max(0, cat['n'] - have)
-    for cat in random.sample(slots, min(room, len(slots))):
-        free = [i for i in ids if i not in out and ctx.tag(i) == cat]
-        if free:
-            out.add(random.choice(free))
+        free = [i for i in ids if ctx.tag(i) == cat['id']]
+        out.update(random.sample(free, min(len(free), cat['n'])))
     wanted = {c['id'] for c in ctx.cats if c['n']}
     for ok in (lambda t: t is None, lambda t: t in wanted, lambda t: True):
         free = [i for i in ids if i not in out and ok(ctx.tag(i))]
@@ -148,14 +132,15 @@ def collapse(ids, locked, ctx, choose=random.choice):
 
 
 def pick(mode, ids, locked, ctx, bursts=False):
-    if len(ids) <= SIZE:
-        return list(ids)
-    pool = collapse(ids, locked, ctx) if bursts else ids
+    """10 items that are not locked, or all of them if there are fewer."""
+    fresh = [i for i in ids if i not in locked]
+    if len(fresh) <= SIZE:
+        return fresh
+    pool = [i for i in collapse(ids, locked, ctx) if i not in locked] if bursts else fresh
     if len(pool) > SIZE:
-        out = MODES[mode](pool, locked, ctx)
+        out = MODES[mode](pool, ctx)
     else:    # too few bursts: fill up with their other photos
-        rest = [i for i in ids if i not in pool]
-        out = set(pool) | set(random.sample(rest, SIZE - len(pool)))
+        out = set(pool) | set(random.sample([i for i in fresh if i not in pool], SIZE - len(pool)))
     return [i for i in ids if i in out]
 
 
@@ -207,9 +192,12 @@ def read_photo(path):
     if exif.get(0x0112, 1) in (5, 6, 7, 8):
         w, h = h, w
     when = None
-    for value in (exif.get_ifd(0x8769).get(0x9003), exif.get(0x0132)):
+    details = exif.get_ifd(0x8769)
+    for value, fraction in ((details.get(0x9003), details.get(0x9291)), (exif.get(0x0132), None)):
         try:
             when = datetime.strptime(str(value).strip('\0 '), '%Y:%m:%d %H:%M:%S').timestamp()
+            digits = str(fraction or '').strip('\0 ')
+            when += float('0.' + digits) if digits.isdecimal() and digits.isascii() else 0
             break
         except (ValueError, OverflowError, OSError):
             pass
@@ -330,6 +318,10 @@ class Store:
             d.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.media, self.skipped = scan(folder, (data, self.thumbs))
         self.byid = {p['id']: p for p in self.media}
+        photos = [p['id'] for p in self.media if 'ms' not in p]
+        self.bursts = [b for b in split(photos, lambda a, b: self.byid[b]['time'] - self.byid[a]['time'] > BURST_GAP)
+                       if len(b) > 1]
+        self.burst = {i: b for b in self.bursts for i in b}
         self.file = data / (hashlib.sha1(os.fsencode(folder)).hexdigest()[:16] + '.json')
         self.cache_bytes = sum(e.stat().st_size for e in os.scandir(self.thumbs))
         self.mutex = threading.Lock()
@@ -337,8 +329,8 @@ class Store:
         self.decoding = threading.Semaphore(4)    # photos at once
 
     def load(self):
-        state = {'sets': [], 'locked': [], 'starred': [], 'frames': {}, 'cats': [], 'tags': {},
-                 'bursts': False, 'duels': [], 'quarters': {}}
+        state = {'sets': [], 'locked': [], 'starred': [], 'banned': [], 'frames': {}, 'cats': [], 'tags': {},
+                 'bursts': False, 'shifts': {}, 'duels': [], 'quarters': {}}
         if self.file.exists():
             state.update(json.loads(self.file.read_text()))
         return state
@@ -365,15 +357,69 @@ class Store:
         return p['time'] + (ms or 0) / 1000, p['name'], ms or 0
 
     def pool(self, state):
-        """Everything a new set can draw from, oldest first, and what is locked."""
+        """Everything not banned, oldest first, and what is locked."""
         locked = {i for i in state['locked'] if self.find(i)}
+        banned = set(state['banned'])
         items = set(locked)
         for pid in self.byid:
             items.update([f'{pid}-{ms}' for ms in state['frames'].get(pid, [])] or [pid])
+        items = {i for i in items if not self.is_banned(i, banned)}
+        items -= {self.shown(state, i) for i in locked} - locked    # already in, as a locked photo's stand-in
         return sorted(items, key=self.when), locked
+
+    @staticmethod
+    def is_banned(item, banned):
+        return item in banned or item.split('-')[0] in banned    # a banned video takes its frames along
+
+    # A shift shows another photo of the same burst in place of the original:
+    #     {original: {'seconds': -3.2, 'photo': the one shown}}
+    # Each set has its own. state['shifts'] holds those made outside a set, and
+    # new sets start with them.
+
+    def shown(self, state, item, shifts=None):
+        other = (state['shifts'] if shifts is None else shifts).get(item, {}).get('photo')
+        return other if other and self.find(other) else item
+
+    def start_shifts(self, state, photos):
+        """Swaps for a new set: all those of locked photos, others unless they repeat a photo."""
+        locks = [i for i in photos if i in state['locked']]
+        out = {i: state['shifts'][i] for i in locks if self.shown(state, i) != i}
+        used = {self.shown(state, i) for i in state['locked']} | set(photos) - set(locks)
+        for i in photos:
+            other = self.shown(state, i)
+            if i not in locks and other not in used:
+                used.add(other)
+                out[i] = state['shifts'][i]
+        return out
+
+    def settle_locks(self, state):
+        """Lock the photos now showing, instead of originals that stand for them."""
+        shown = [self.shown(state, i) for i in state['locked']]
+        for i in state['locked'] + shown:
+            state['shifts'].pop(i, None)
+        state['locked'] = shown
+
+    def shift(self, item, to, number=None):
+        with self.mutex:
+            state = self.load()
+            if to not in self.burst.get(item, []):
+                raise ValueError('Those photos are not in the same burst.')
+            if number is None:
+                shifts = state['shifts']
+            else:
+                if not 0 <= number < len(state['sets']) or item not in state['sets'][number]['photos']:
+                    raise ValueError('That set does not have that photo.')
+                shifts = state['sets'][number].setdefault('shifts', {})
+            if to == item:
+                shifts.pop(item, None)
+            else:
+                shifts[item] = {'seconds': round(self.when(to)[0] - self.when(item)[0], 3), 'photo': to}
+            self.save(state)
+            return state
 
     def context(self, state):
         def tag(item):    # a frame has its video's category unless given its own
+            item = self.shown(state, item)
             return state['tags'].get(item) or state['tags'].get(item.split('-')[0])
         return Context(lambda i: self.when(i)[0], lambda i: 'ms' not in self.find(i)[0], state['cats'], tag)
 
@@ -381,8 +427,11 @@ class Store:
         with self.mutex:
             state = self.load()
             items, locked = self.pool(state)
+            photos = pick(mode, items, locked, self.context(state), state['bursts'])
+            if not photos:
+                raise ValueError('Every photo is locked or banned.')
             state['sets'].append({'mode': mode, 'time': time.time(), 'bursts': state['bursts'],
-                                  'photos': pick(mode, items, locked, self.context(state), state['bursts'])})
+                                  'photos': photos, 'shifts': self.start_shifts(state, photos)})
             self.save(state)
             return state
 
@@ -392,8 +441,9 @@ class Store:
         if source == 'starred':
             items = [i for i in state['starred'] if self.find(i)]
         elif source == 'sets':
-            items = {i for s in state['sets'] for i in s['photos'] if self.find(i)}
-        items = sorted(set(items) - locked, key=self.when)
+            items = {self.shown(state, i, s.get('shifts', {})) for s in state['sets'] for i in s['photos'] if self.find(i)}
+        items = set(items) - locked - {self.shown(state, i) for i in locked}
+        items = sorted((i for i in items if not self.is_banned(i, state['banned'])), key=self.when)
         if state['bursts']:    # always the same photo, so the choices stay valid
             items = collapse(items, set(), self.context(state), lambda burst: burst[len(burst) // 2])
         ranked, pair, left = face_off(items, state['duels'], SIZE - len(locked))
@@ -423,8 +473,9 @@ class Store:
             result = self.face_off(source, state)
             if result['pair']:
                 raise ValueError('The face-off is not finished yet.')
+            photos = sorted(result['ranked'] + result['locked'], key=self.when)
             state['sets'].append({'mode': 'faceoff', 'time': time.time(), 'bursts': state['bursts'],
-                                  'photos': sorted(result['ranked'] + result['locked'], key=self.when)})
+                                  'photos': photos, 'shifts': self.start_shifts(state, photos)})
             self.save(state)
             return state
 
@@ -436,6 +487,23 @@ class Store:
                 if not self.find(item):
                     raise ValueError('That photo is no longer in the folder.')
                 state['starred'].append(item)
+            self.save(state)
+            return state
+
+    def ban(self, item, on):
+        """Leave an item out of everything new. Only noted here: the file is not touched."""
+        with self.mutex:
+            state = self.load()
+            state['banned'] = [i for i in state['banned'] if i != item]
+            if on:
+                if not self.find(item):
+                    raise ValueError('That photo is no longer in the folder.')
+                state['banned'].append(item)
+                # Locks follow the photo they show, and nothing may stand in with a banned one.
+                state['locked'] = [i for i in state['locked'] if not self.is_banned(self.shown(state, i), [item])]
+                if any(self.is_banned(i, [item]) for i in state['locked']):
+                    self.settle_locks(state)
+                state['shifts'] = {i: s for i, s in state['shifts'].items() if item not in (i, s['photo'])}
             self.save(state)
             return state
 
@@ -478,10 +546,17 @@ class Store:
     def lock(self, item, on):
         with self.mutex:
             state = self.load()
+            if on and any(self.shown(state, i) == item for i in state['locked']):
+                return state
+            if on and item in state['locked']:    # locked, but showing another photo: keep both
+                self.settle_locks(state)
             locked = [i for i in state['locked'] if i != item]
             if on:
+                state['shifts'].pop(item, None)    # lock exactly this photo
                 if not self.find(item):
                     raise ValueError('That photo is no longer in the folder.')
+                if self.is_banned(item, state['banned']):
+                    raise ValueError('That photo is banned. Unban it first.')
                 if state['frames'].get(item):
                     raise ValueError('This video has picked frames. Lock one of those instead.')
                 if sum(bool(self.find(i)) for i in locked) >= SIZE:
@@ -607,7 +682,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(Path(__file__).with_name('page.html').read_bytes(), 'text/html; charset=utf-8')
         elif path == '/api/all':
             media = {p['id']: {k: p[k] for k in ('name', 'time', 'ratio', 'ms') if k in p} for p in s.media}
-            self.reply({'media': media, 'skipped': s.skipped, 'state': s.public(s.load())})
+            self.reply({'media': media, 'bursts': s.bursts, 'skipped': s.skipped, 'state': s.public(s.load())})
         elif path == '/api/cache':
             self.reply(s.cache_bytes)
         elif path in ('/api/faceoff/all', '/api/faceoff/sets', '/api/faceoff/starred'):
@@ -635,6 +710,11 @@ class Handler(BaseHTTPRequestHandler):
                 state = s.lock(str(data['id']), bool(data['on']))
             elif path == '/api/star':
                 state = s.star(str(data['id']), bool(data['on']))
+            elif path == '/api/shift':
+                number = data.get('set')
+                state = s.shift(str(data['id']), str(data['to']), None if number is None else int(number))
+            elif path == '/api/ban':
+                state = s.ban(str(data['id']), bool(data['on']))
             elif path == '/api/frame':
                 state = s.pick_frame(str(data['id']), int(data['ms']), bool(data['on']))
             elif path == '/api/tag':

@@ -1,6 +1,6 @@
 # photopicker
 
-my friend @arnav-joshi asked me to pick my 10 favorite photos of college, so i vibecoded a tool to filter through 856 photos that were contenders
+my friend [@arnav-joshi](https://github.com/arnav-joshi) asked me to pick my 10 favorite photos of college, so i vibecoded a tool to filter through 856 photos that were contenders
 
 It runs on your own computer and opens a dashboard in your browser. Your photos are never uploaded, changed or copied.
 
@@ -35,8 +35,10 @@ Each button makes a new set of 10 in date order. Every set is kept.
 
 ## Other things it does
 
-- **Lock** a photo in any set and it goes into every new set.
+- **Lock** a photo to keep it as one of your 10. New sets then only use other photos, so you keep seeing new ones. The face-off fills the spots that are left.
 - **Star** a photo as a note to yourself. It doesn't affect the sets.
+- **Scroll** over a photo from a burst to swap it for the one just before or after. The original is remembered, and each set keeps its own swaps.
+- **Ban** a photo to leave it out of every new set and the face-off. The file isn't deleted, and you can bring it back from the banned list in All photos.
 - **Videos** show as a grid of 4 frames, one from each quarter. Pick any frames you like and each one counts as its own photo.
 
 ## What it saves
