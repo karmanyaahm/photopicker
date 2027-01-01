@@ -10,7 +10,7 @@ Your files are only read, never changed or copied, and only this computer can
 open the page. Everything you choose is kept in data/ next to this script, and
 small JPEG thumbnails in cache/, saved the first time each is shown.
 """
-import argparse, hashlib, io, itertools, json, math, os, random, re, shutil, subprocess, sys, threading, time, webbrowser
+import argparse, hashlib, io, itertools, json, math, os, random, re, shutil, subprocess, sys, tempfile, threading, time, webbrowser, zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 
 from PIL import Image, ImageChops, ImageOps, ImageStat
 
-SIZE = 10
+SIZE = 10    # photos in a generated set. How many to end up with is state['goal']
 TYPES = {'.jpg', '.jpeg', '.png', '.webp', '.gif'}
 HEIC = {'.heic', '.heif'}
 VIDEO = {'.mp4', '.mov', '.m4v', '.webm', '.mkv', '.3gp', '.avi'}
@@ -278,10 +278,10 @@ def scan(folder, skip=()):
     skipped['heic'] = sum(p.suffix.lower() in HEIC for p in failed) if not pillow_heif else 0
     skipped['broken'] = len(failed) - skipped['heic']
     # The video half of a Live Photo often has no date, but its photo does.
-    dates = {p.with_suffix(''): i['time'] for p, i in zip(paths, items) if i and 'ms' not in i and not i.get('undated')}
+    dates = {p.with_suffix(''): (i['time'], p) for p, i in zip(paths, items) if i and 'ms' not in i and not i.get('undated')}
     for p, i in zip(paths, items):
         if i and 'ms' in i and i['undated'] and p.with_suffix('') in dates:
-            i.update(time=dates[p.with_suffix('')], undated=False)
+            i.update(time=dates[p.with_suffix('')][0], undated=False, photo=dates[p.with_suffix('')][1])
     return sorted(filter(None, items), key=lambda p: (p['time'], p['name'])), skipped
 
 
@@ -328,6 +328,61 @@ def quarter_frames(path, ms, px):
     return [times[k] for k in best], [images[k] for k in best]
 
 
+def video_exif(p, ms):
+    """EXIF for a picture made from a video: its date, camera, lens and location."""
+    exif, details = Image.Exif(), {}
+    if p.get('photo'):    # a Live Photo: start from everything its photo knows
+        with Image.open(p['photo']) as im:
+            old = im.getexif()
+            details = {k: v for k, v in old.get_ifd(0x8769).items() if k not in (0x927C, 0xA002, 0xA003, 0xA005)}
+            for tag in (0x010F, 0x0110, 0x0131):
+                if tag in old:
+                    exif[tag] = old[tag]
+            if old.get_ifd(0x8825):
+                exif[0x8825] = dict(old.get_ifd(0x8825))
+    info = json.loads(subprocess.run(
+        ['ffprobe', '-v', 'error', '-select_streams', 'V:0', '-show_format', '-show_streams', '-of', 'json', str(p['path'])],
+        capture_output=True, check=True, timeout=60, stdin=subprocess.DEVNULL).stdout)
+    tags = {k.lower(): str(v).strip() for part in (info['streams'][0], info['format']) for k, v in part.get('tags', {}).items()}
+
+    def first(*names):
+        return next((tags[n] for n in names if tags.get(n)), None)
+    apple = 'com.apple.quicktime.'
+    for tag, value in ((0x010F, first(apple + 'make', 'com.android.manufacturer', 'make')),
+                       (0x0110, first(apple + 'model', 'com.android.model', 'model')),
+                       (0x0131, first(apple + 'software', 'software'))):
+        if value:
+            exif[tag] = value
+    lens = first(apple + 'camera.lens_model', 'com.apple.quicktime.camera.lens_model-eng')
+    focal = first(apple + 'camera.focal_length.35mm_equivalent', apple + 'camera.focal_length.35mm_equivalent-eng')
+    if lens:
+        details[0xA434] = lens
+    if focal and focal.isdecimal():
+        details[0xA405] = int(focal)
+    place = re.match(r'([+-]\d+\.?\d*)([+-]\d+\.?\d*)([+-]\d+\.?\d*)?', first(apple + 'location.iso6709', 'location', 'location-eng') or '')
+    if place:
+        def degrees(text):
+            n = abs(float(text))
+            return int(n), int(n * 60 % 60), round(n * 3600 % 60, 4)
+        gps = {0: b'\2\3\0\0', 1: 'S' if place[1][0] == '-' else 'N', 2: degrees(place[1]),
+               3: 'W' if place[2][0] == '-' else 'E', 4: degrees(place[2])}
+        if place[3]:
+            gps.update({5: b'\1' if place[3][0] == '-' else b'\0', 6: abs(float(place[3]))})
+        exif[0x8825] = gps
+    if not p['undated']:
+        offset = re.search(r'([+-]\d\d):?(\d\d)$', first(apple + 'creationdate') or '')
+        when = datetime.fromtimestamp(p['time'] + (ms or 0) / 1000, timezone.utc)
+        place_zone = f'{offset[1]}:{offset[2]}' if offset else details.get(0x9011) or details.get(0x9010)
+        when = when.astimezone(zone(place_zone))
+        stamp, away = when.strftime('%Y:%m:%d %H:%M:%S'), when.strftime('%z')
+        exif[0x0132] = stamp
+        details.update({0x9003: stamp, 0x9004: stamp, 0x9291: f'{when.microsecond // 1000:03}'})
+        details.update(dict.fromkeys((0x9010, 0x9011, 0x9012), f'{away[:3]}:{away[3:5]}'))
+    details.setdefault(0x9000, b'0232')
+    exif[0x8769] = details
+    return exif
+
+
 # ---------- saved sets, locks and thumbnails ----------
 
 class Store:
@@ -346,7 +401,7 @@ class Store:
         self.decoding = threading.Semaphore(4)    # photos at once
 
     def load(self):
-        state = {'sets': [], 'locked': [], 'starred': [], 'banned': [], 'frames': {}, 'cats': [], 'tags': {},
+        state = {'goal': 10, 'sets': [], 'locked': [], 'starred': [], 'banned': [], 'frames': {}, 'cats': [], 'tags': {},
                  'bursts': False, 'shifts': {}, 'duels': [], 'quarters': {}}
         if self.file.exists():
             state.update(json.loads(self.file.read_text()))
@@ -477,7 +532,7 @@ class Store:
         items = sorted((i for i in items if not self.is_banned(i, state['banned'])), key=self.when)
         if state['bursts']:    # always the same photo, so the choices stay valid
             items = collapse(items, set(), self.context(state), lambda burst: burst[len(burst) // 2])
-        ranked, pair, left = face_off(items, state['duels'], SIZE - len(locked))
+        ranked, pair, left = face_off(items, state['duels'], max(0, state['goal'] - len(locked)))
         return {'ranked': ranked, 'pair': pair, 'left': left, 'items': len(items),
                 'locked': sorted(locked, key=self.when), 'undo': bool(state['duels'])}
 
@@ -563,6 +618,18 @@ class Store:
             self.save(state)
             return state
 
+    def set_goal(self, n):
+        with self.mutex:
+            state = self.load()
+            have = sum(bool(self.find(i)) for i in state['locked'])
+            if not 1 <= n <= 999:
+                raise ValueError('Choose a number from 1 to 999.')
+            if n < have:
+                raise ValueError(f'{have} photos are locked. Unlock some first.')
+            state['goal'] = n
+            self.save(state)
+            return state
+
     def set_bursts(self, on):
         with self.mutex:
             state = self.load()
@@ -586,8 +653,8 @@ class Store:
                     raise ValueError('That photo is banned. Unban it first.')
                 if state['frames'].get(item):
                     raise ValueError('This video has picked frames. Lock one of those instead.')
-                if sum(bool(self.find(i)) for i in locked) >= SIZE:
-                    raise ValueError(f'All {SIZE} spots are locked. Unlock one first.')
+                if sum(bool(self.find(i)) for i in locked) >= state['goal']:
+                    raise ValueError(f"All {state['goal']} spots are locked. Unlock one or raise the number at the top right.")
                 locked.append(item)
             state['locked'] = locked
             self.save(state)
@@ -634,7 +701,8 @@ class Store:
             return grab(p['path'], ms, px)
         if 'ms' in p:
             parts = self.quarters(item, px // 2)[1]
-            (w, h), gap = parts[0].size, max(2, px // 160)
+            (w, h) = parts[0].size
+            gap = max(2, max(w, h) // 80)
             sheet = Image.new('RGB', (w * 2 + gap, h * 2 + gap))
             for k, part in enumerate(parts):
                 sheet.paste(part, ((w + gap) * (k % 2), (h + gap) * (k // 2)))
@@ -644,6 +712,30 @@ class Store:
             im = ImageOps.exif_transpose(im)
             im.thumbnail((px, px))
             return im.convert('RGB')
+
+    def zip_locked(self, out):
+        """The locked items, oldest first. Photos are the original files, untouched."""
+        state = self.load()
+        items = sorted({self.shown(state, i) for i in state['locked'] if self.find(i)}, key=self.when)
+        if not items:
+            raise ValueError('Nothing is locked yet.')
+        with zipfile.ZipFile(out, 'w') as z:    # pictures are already compressed
+            for n, item in enumerate(items, 1):
+                p, ms = self.find(item)
+                path, stem, ext = p['path'], p['path'].stem, p['path'].suffix
+                if 'ms' not in p:
+                    data = path.read_bytes()
+                    if ext.lower() in HEIC and data.startswith(b'\xff\xd8'):
+                        ext = '.jpg'    # a JPEG under the wrong name would not open everywhere
+                else:
+                    image = self.render(item, 100000)    # full size
+                    buf = io.BytesIO()
+                    image.save(buf, 'JPEG', quality=95, subsampling=0, exif=video_exif(p, ms))
+                    data, ext = buf.getvalue(), '.jpg'
+                    stem += '_4frames' if ms is None else f'_at_{ms / 1000:.3f}s'
+                entry = zipfile.ZipInfo(f'{n:02}_{stem}{ext}', max(time.localtime(self.when(item)[0])[:6], (1980, 1, 1, 0, 0, 0)))
+                entry.external_attr = 0o644 << 16
+                z.writestr(entry, data)
 
     def image(self, item, px, keep):
         path = self.find(item)[0]['path']
@@ -710,6 +802,23 @@ class Handler(BaseHTTPRequestHandler):
         elif path == '/api/all':
             media = {p['id']: {k: p[k] for k in ('name', 'time', 'ratio', 'ms', 'undated') if k in p} for p in s.media}
             self.reply({'media': media, 'range': SWAP_RANGE, 'skipped': s.skipped, 'state': s.public(s.load())})
+        elif path == '/api/download':
+            with tempfile.TemporaryFile() as f:    # gone as soon as it is sent
+                try:
+                    s.zip_locked(f)
+                except ValueError as e:
+                    return self.reply({'error': str(e)}, code=400)
+                except Exception:
+                    return self.reply({'error': 'Could not read one of the locked files.'}, code=500)
+                size = f.tell()
+                f.seek(0)
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/zip')
+                self.send_header('Content-Length', str(size))
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
+                self.end_headers()
+                shutil.copyfileobj(f, self.wfile)
         elif path == '/api/cache':
             self.reply(s.cache_bytes)
         elif path in ('/api/faceoff/all', '/api/faceoff/sets', '/api/faceoff/starred'):
@@ -748,6 +857,8 @@ class Handler(BaseHTTPRequestHandler):
                 state = s.tag(str(data['id']), data['cat'])
             elif path == '/api/cats':
                 state = s.set_cats(data['cats'])
+            elif path == '/api/goal':
+                state = s.set_goal(int(data['n']))
             elif path == '/api/bursts':
                 state = s.set_bursts(bool(data['on']))
             elif path == '/api/duel':

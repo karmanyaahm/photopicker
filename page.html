@@ -17,6 +17,7 @@ nav{display:flex;gap:8px;flex-basis:100%;align-items:center;flex-wrap:wrap}
 .tab{border:1px solid #555;border-radius:8px;padding:6px 14px;background:none;color:#eee}
 .tab[aria-pressed=true]{background:#eee;color:#111}
 #info{color:#aaa;margin-left:auto}
+#goal{width:64px;background:#2a2a2f;color:#fff;border:1px solid #555;border-radius:6px;padding:4px 8px}
 #error{flex-basis:100%}
 [role=alert]{color:#ff9d9d}[role=alert]:empty{display:none}
 main{padding:20px;max-width:1500px;margin:auto}
@@ -77,7 +78,7 @@ h3{font-size:14px;margin:18px 0 8px}
 <label title="Photos taken within 5 seconds of each other share one chance. Applies to every mode"><input type="checkbox" id="bursts"> Collapse bursts</label>
 <nav><button class="tab" data-tab="sets">Sets</button><button class="tab" data-tab="all">All photos</button>
 <button class="tab" data-tab="faceoff">Face-off</button><button class="tab" id="editcats">Edit categories</button>
-<span id="info"></span></nav><div id="error" role="alert"></div></header>
+<span id="info"></span><label id="goalbox" title="How many photos you want to end up with. Limits locks and sets the face-off target. New sets still have 10">Final picks <input type="number" id="goal" min="1" max="999"></label></nav><div id="error" role="alert"></div></header>
 <main><section id="locked"><h2></h2><div class="row"></div></section>
 <div id="sets"></div>
 <div id="all" hidden><div class="bar" style="margin-bottom:16px"><label>Show <select id="filter"></select></label><span id="shown"></span></div>
@@ -100,7 +101,7 @@ h3{font-size:14px;margin:18px 0 8px}
 <div role="alert"></div>
 <h3>One from each quarter</h3><div class="row" id="quarters"></div>
 <h3 id="pickedhead"></h3><div class="row" id="picked"></div></div></dialog>
-<dialog id="cats"><h2>Categories</h2><p>Set how many of the 10 come from each. Any left over are filled from photos without a category.</p>
+<dialog id="cats"><h2>Categories</h2><p>Set how many of the 10 in a set come from each. Any left over are filled from photos without a category.</p>
 <div id="catrows"></div><div role="alert"></div><div class="bar"><button id="addcat">Add category</button>
 <button id="savecats" class="main">Save</button><button data-close>Cancel</button></div></dialog>
 <script>
@@ -281,7 +282,7 @@ function marks(){ // locks, stars and categories are shared, so repaint them eve
     if(see!==d.dataset.id){d.dataset.id=see;setImage(i,'/peek/'+see,see);i.alt=d.querySelector('.label').textContent=info(see).label}
     drawSwap(d.querySelector('.swap'),d.dataset.orig,'');
   });
-  $('#bursts').checked=state.bursts;counts();
+  $('#bursts').checked=state.bursts;if(document.activeElement!==$('#goal'))$('#goal').value=state.goal;counts();
 }
 function counts(){
   let photos=0,videos=0,frames=0;const undated=Object.values(media).filter(p=>p.undated).length;
@@ -290,10 +291,23 @@ function counts(){
     state.banned.filter(info).length&&`${state.banned.filter(info).length} banned`,skipped.heic&&`${skipped.heic} HEIC skipped`,skipped.video&&`${count(skipped.video,'video')} skipped (needs ffmpeg)`,
     skipped.broken&&`${skipped.broken} unreadable`,`Cache ${size(cache)}`].filter(Boolean).join(' · ');
 }
+const saveButton=button('tab','Download zip',async()=>{
+  saveButton.disabled=true;saveButton.textContent='Preparing…';fail('');
+  try{
+    await flush();
+    const r=await fetch('/api/download');if(!r.ok)throw Error((await r.json()).error);
+    const a=el('a'),url=URL.createObjectURL(await r.blob());
+    a.href=url;a.download='locked-photos.zip';a.click();setTimeout(()=>URL.revokeObjectURL(url),60000);
+  }catch(e){fail(e instanceof TypeError?'Cannot reach the script. Is it still running?':e.message)}
+  saveButton.disabled=false;saveButton.textContent='Download zip';
+});
+saveButton.title='Original photos, and full-size pictures for videos. Includes camera details and location';
+saveButton.style.marginLeft='auto';
 function drawLocked(){
   const ids=state.locked.slice().sort((a,b)=>(info(shown(a))?.time??0)-(info(shown(b))?.time??0));
-  $('#locked h2').replaceChildren(el('span','badge','Locked'),`${ids.filter(info).length} of 10`,
-    el('small','','Your picks so far. New sets only use other photos'));
+  $('#locked h2').replaceChildren(el('span','badge','Locked'),`${ids.filter(info).length} of ${state.goal}`,
+    el('small','','Your picks so far. New sets only use other photos'),saveButton);
+  saveButton.hidden=!ids.some(info);
   $('#locked .row').replaceChildren(...ids.map(i=>tile(i,ids)));
   $('#locked').hidden=!ids.length;
 }
@@ -409,7 +423,7 @@ function lockButton(b,ms){
   const on=locked(`${vid}-${ms}`);b.className=on?'held':'';
   b.textContent=on?'Unlock':(state.frames[vid]||[]).includes(ms)?'Lock':'Pick and lock';b.onclick=()=>lockFrame(ms);
 }
-async function lockFrame(ms){ // picks the frame first if needed; it stays picked if all 10 spots are taken
+async function lockFrame(ms){ // picks the frame first if needed; it stays picked if every spot is taken
   const id=`${vid}-${ms}`,on=!locked(id);
   if(on&&!(state.frames[vid]||[]).includes(ms)&&!await post('/api/frame',{id:vid,ms,on:true}))return;
   await post('/api/lock',{id,on});drawCells();drawLocked();marks();
@@ -462,13 +476,13 @@ $('#savecats').onclick=async()=>{
 let match=null,choosing=false;
 async function drawFaceoff(){
   const m=await call('/api/faceoff/'+$('#source').value);if(!m)return;
-  match=m;const need=10-m.locked.length,done=!m.pair;
+  match=m;const need=state.goal-m.locked.length,done=!m.pair;
   $('#left').textContent=!m.items?'Nothing to choose between here yet.':done?'Finished':`About ${count(m.left,'choice')} left between ${count(m.items,'photo')}`;
   $('#pair').replaceChildren(...(m.pair||[]).map((id,k)=>{
     const see=shown(id),d=el('div'),b=button('','',()=>choose(k)),i=el('img');Object.assign(d.dataset,{orig:id,place:'',id:see});i.src='/peek/'+see;i.alt=info(see).label;
     b.style.width='100%';b.append(i);const p=el('p','tools'),x=button('','Ban',()=>ban(d.dataset.id));p.append(el('span','label',info(see).label),swapBar(id,''));p.style.flexWrap='wrap';p.style.justifyContent='center';p.style.alignItems='center';x.title=BAN;p.append(x);d.append(b,p);return d}));
   $('#undo').disabled=!m.undo;$('#savetop').hidden=!done||!m.ranked.length;
-  $('#rankhead').textContent=m.locked.length?`Top ${need} so far, plus ${m.locked.length} locked`:'Top 10 so far';
+  $('#rankhead').textContent=m.locked.length?`Top ${need} so far, plus ${m.locked.length} locked`:`Top ${need} so far`;
   $('#ranked').replaceChildren(...m.ranked.map((id,k)=>tile(id,m.ranked,'',`#${k+1} · `)));
   marks();
 }
@@ -492,6 +506,9 @@ $$('header .go').forEach(b=>b.onclick=async()=>{
   if(await post('/api/generate',{mode:b.dataset.mode}))addedSet();
   $$('header .go').forEach(x=>x.disabled=false);
 });
+$('#goal').onchange=async()=>{
+  await post('/api/goal',{n:+$('#goal').value});$('#goal').value=state.goal;drawLocked();marks();if(tab==='faceoff')drawFaceoff();
+};
 $('#bursts').onchange=async()=>{await post('/api/bursts',{on:$('#bursts').checked});marks();if(tab==='faceoff')drawFaceoff()};
 call('/api/all').then(d=>{if(!d)return;media=d.media;range=d.range;order=Object.keys(media).filter(i=>!media[i].undated);order.longest=Math.max(0,...order.map(i=>(media[i].ms||0)/1000));state=d.state;skipped=d.skipped;drawSets();drawLocked();showTab('sets')});
 </script></html>

@@ -29,7 +29,7 @@ Each button makes a new set of 10 in date order. Every set is kept.
 | One per event | Like chronological fair, but over events, with at most one photo from each. Three hours without a photo starts a new event. If there are fewer than 10 events, some give a second photo. |
 | Equal time | One per equally long stretch of time, so quiet weeks count as much as busy ones. |
 | Category quotas | You sort photos into categories and set how many come from each. |
-| Face-off | You choose between two photos at a time until there is a top 10. |
+| Face-off | You choose between two photos at a time until there is a top 10, or however many you want. |
 
 **Collapse bursts** works with every mode. Photos taken within 5 seconds of each other then share one chance.
 
@@ -37,7 +37,8 @@ Dates come from the photo itself, including its timezone, or from the file name.
 
 ## Other things it does
 
-- **Lock** a photo to keep it as one of your 10. New sets then only use other photos, so you keep seeing new ones. The face-off fills the spots that are left.
+- **Lock** a photo to keep it as one of your final picks. New sets then only use other photos, so you keep seeing new ones. The face-off fills the spots that are left. You want 10 by default, and can change that at the top right.
+- **Download** your locked photos as a zip. Photos are the original files. A video frame is saved at full size, and a video without picked frames as its grid of 4, both with the video's date, camera and location. That means the zip can show where things were taken.
 - **Star** a photo as a note to yourself. It doesn't affect the sets.
 - **Scroll** over a photo to swap it for other photos or videos taken up to 30 minutes before or after. The original is remembered, and each set keeps its own swaps.
 - **Ban** a photo to leave it out of every new set and the face-off. The file isn't deleted, and you can bring it back from the banned list in All photos.
