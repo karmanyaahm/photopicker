@@ -37,8 +37,8 @@ figcaption{font-size:12px;color:#aaa;margin-top:6px}
 .on .tools .lock,.bar .held,.cell .held{background:var(--lock);color:#111;font-weight:650}
 .starred .tools .star,.bar .lit{background:var(--star);color:#111;font-weight:650}
 .banned .pic{opacity:.3}.banned .tools .ban,.bar .out{background:#ff7b7b;color:#111;font-weight:650}
-.burst{display:flex;gap:6px;align-items:center;font-size:12px;color:#ccc;margin-top:8px}
-.burst button{border:0;border-radius:6px;padding:2px 10px;font-size:15px;background:#36363d;color:#fff}
+.swap{display:flex;gap:6px;align-items:center;font-size:12px;color:#ccc;margin-top:8px}
+.swap button{border:0;border-radius:6px;padding:2px 10px;font-size:15px;background:#36363d;color:#fff}
 .gone{width:140px;color:#aaa;cursor:default}
 .empty,p{color:#aaa}
 .bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
@@ -81,7 +81,7 @@ h3{font-size:14px;margin:18px 0 8px}
 <main><section id="locked"><h2></h2><div class="row"></div></section>
 <div id="sets"></div>
 <div id="all" hidden><div class="bar" style="margin-bottom:16px"><label>Show <select id="filter"></select></label><span id="shown"></span></div>
-<p>Open a photo and press 1–9 to set its category and go to the next one, 0 to clear it, S to star, L to lock, B to ban, ↑ ↓ to see the rest of its burst. Banned photos are left out of everything, but the files are not deleted. Choose “banned” above to bring them back.</p><div class="row"></div></div>
+<p>Open a photo and press 1–9 to set its category and go to the next one, 0 to clear it, S to star, L to lock, B to ban, ↑ ↓ to swap it for one taken around the same time. Banned photos are left out of everything, but the files are not deleted. Choose “banned” above to bring them back.</p><div class="row"></div></div>
 <section id="faceoff" class="faceoff" hidden><h2><span class="badge">Face-off</span><span id="left"></span></h2>
 <div class="bar"><label>Choose between <select id="source"><option value="sets">photos in any set</option>
 <option value="starred">starred photos</option><option value="all">all photos</option></select></label>
@@ -89,7 +89,7 @@ h3{font-size:14px;margin:18px 0 8px}
 <div id="pair"></div><h3 id="rankhead"></h3><div class="row" id="ranked"></div></section></main>
 
 <dialog id="view" class="full"><img alt=""><div class="bar"><button data-step="-1">← Previous</button><span id="when"></span>
-<span id="viewburst"></span><button id="hold"></button><button id="note"></button><button id="out"></button><select id="cat" aria-label="Category"></select>
+<span id="viewswap"></span><button id="hold"></button><button id="note"></button><button id="out"></button><select id="cat" aria-label="Category"></select>
 <button data-step="1">Next →</button><button data-close>Close</button></div></dialog>
 <dialog id="frames" class="full"><div>
 <img id="peek" alt="Frame at the slider position"><input type="range" id="seek" min="0" aria-label="Position in video">
@@ -105,7 +105,7 @@ h3{font-size:14px;margin:18px 0 8px}
 <button id="savecats" class="main">Save</button><button data-close>Cancel</button></div></dialog>
 <script>
 const $=q=>document.querySelector(q),$$=q=>[...document.querySelectorAll(q)];
-let media={},burst={},skipped={},state,cache=0,tab='sets',view=[],at=0,vid,quarters=[];
+let media={},order=[],range=0,skipped={},state,cache=0,tab='sets',view=[],at=0,vid,quarters=[];
 const NAMES={random:'Totally random',fair:'Chronological fair',event:'One per event',time:'Equal time',category:'Category quotas',faceoff:'Face-off'};
 const date=t=>new Date(t*1000).toLocaleString([],{dateStyle:'medium',timeStyle:'short'});
 const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e};
@@ -113,18 +113,20 @@ const button=(cls,text,click)=>{const b=el('button',cls,text);b.onclick=click;re
 const count=(n,word)=>`${n} ${word}${n===1?'':'s'}`;
 const size=b=>b<1e6?`${Math.round(b/1e3)} KB`:b<1e9?`${(b/1e6).toFixed(1)} MB`:`${(b/1e9).toFixed(2)} GB`;
 // A tile stands for an original photo in a place: a set's number, or '' anywhere else.
-// Scrolling shows another photo of its burst there; the original is remembered.
+// Scrolling shows another photo from around the same time there; the original is remembered.
 const shifts=place=>(place===''?state.shifts:state.sets[place].shifts)||{};
-const shown=(orig,place='')=>{const o=shifts(place)[orig]?.photo;return o&&media[o]?o:orig};
+const shown=(orig,place='')=>{const o=shifts(place)[orig]?.photo;return o&&media[o.split('-')[0]]?o:orig};
 const lockOf=id=>state.locked.find(l=>shown(l)===id),locked=id=>lockOf(id)!=null,starred=id=>state.starred.includes(id);
-const banned=id=>state.banned.includes(id)||state.banned.includes(id.split('-')[0]); // a banned video takes its frames along
+let banList,banSet;
+const bans=()=>{if(banList!==state.banned){banList=state.banned;banSet=new Set(banList)}return banSet};
+const banned=id=>bans().has(id)||bans().has(id.split('-')[0]); // a banned video takes its frames along
 const BAN='Leaves it out of new sets and the face-off. The file is not deleted';
 const owntag=id=>state.tags[id]||state.tags[id.split('-')[0]]||'';
 const clock=ms=>`${Math.floor(ms/60000)}:${(Math.floor(ms/100)%600/10).toFixed(1).padStart(4,'0')}`;
 function info(id){ // photo, whole video or video frame
   const [pid,ms]=id.split('-'),p=media[pid];
   return p&&{...p,pid,video:p.ms!=null,frame:ms!=null,time:p.time+(ms||0)/1000,
-    label:date(p.time+(ms||0)/1000)+(ms!=null?` · video at ${clock(ms)}`:p.ms!=null?` · video, ${clock(p.ms)}`:'')};
+    label:(p.undated?'No date':date(p.time+(ms||0)/1000))+(ms!=null?` · video at ${clock(ms)}`:p.ms!=null?` · video, ${clock(p.ms)}`:'')};
 }
 function fail(text){$$('[role=alert]').forEach(e=>e.textContent=text);if(text&&$('#view').open)$('#when').textContent=text}
 async function call(url,data){
@@ -137,7 +139,7 @@ async function call(url,data){
 }
 async function post(url,data){fail('');await flush();const j=await call(url,data);if(j)state=j;return !!j}
 
-// ---- swapping within a burst
+// ---- swapping for a photo taken around the same time
 const unsaved=new Map();let saving=null;
 function flush(){ // save swaps in order; the page already shows them
   return saving??=(async()=>{
@@ -145,10 +147,12 @@ function flush(){ // save swaps in order; the page already shows them
       const j=await call('/api/shift',d);if(j&&!unsaved.size)state=j}
   })().finally(()=>{saving=null;marks()});
 }
-function choices(orig,place){ // the burst, without banned photos and ones already shown in the same place
-  const all=burst[orig];if(!all)return [];
+function choices(orig,place){ // photos near the original, without banned ones and ones already shown in the same place
+  const t=timeOf(orig);if(t==null)return [];
+  const all=nearby(t);
   const now=shown(orig,place),near=place!==''?state.sets[place].photos:state.locked.includes(orig)?state.locked:[];
   const used=new Set(near.filter(i=>i!==orig).map(i=>shown(i,place)));
+  if(!all.includes(now)){all.push(now);all.sort((a,b)=>timeOf(a)-timeOf(b))}
   return all.filter(i=>i===now||!banned(i)&&!used.has(i));
 }
 let later;
@@ -156,25 +160,41 @@ function swap(orig,place,by){
   const list=choices(orig,place),to=list[list.indexOf(shown(orig,place))+by];
   if(!to)return;
   const s=place===''?state.shifts:state.sets[place].shifts??={};
-  if(to===orig)delete s[orig];else s[orig]={photo:to,seconds:media[to].time-media[orig].time};
+  if(to===orig)delete s[orig];else s[orig]={photo:to,seconds:timeOf(to)-timeOf(orig)};
   unsaved.set(place+' '+orig,{id:orig,to,set:place===''?null:+place});
   clearTimeout(later);later=setTimeout(flush,250);
   marks();
   if($('#view').open)show();warm(orig,place);
 }
-function warm(orig,place){ // have the neighbors ready
+function warm(orig,place){ // have neighboring photos ready; videos take too much work to guess
   const list=choices(orig,place),at=list.indexOf(shown(orig,place));
-  for(const i of [list[at-1],list[at+1]])if(i)new Image().src='/thumb/'+i;
+  for(const i of [list[at-1],list[at+1]])if(i&&media[i]?.ms==null&&!i.includes('-'))new Image().src='/thumb/'+i;
 }
-function burstBar(orig,place){
-  const b=el('div','burst');b.title='Scroll over the photo to see the others in this burst';
+const timeOf=id=>{const [pid,ms]=id.split('-'),p=media[pid];return p&&!p.undated?p.time+(ms||0)/1000:null};
+function nearby(t){ // everything taken around a time, with picked frames in place of their video
+  let lo=0,hi=order.length;const out=[],longest=order.longest;
+  while(lo<hi){const m=lo+hi>>1;media[order[m]].time<t-range-longest?lo=m+1:hi=m}
+  for(;lo<order.length&&media[order[lo]].time<=t+range;lo++){
+    const id=order[lo],frames=state.frames[id];
+    for(const i of frames?.length?frames.map(ms=>`${id}-${ms}`):[id])if(Math.abs(timeOf(i)-t)<=range)out.push(i);
+  }
+  return out.sort((a,b)=>timeOf(a)-timeOf(b));
+}
+let settling=new WeakMap();
+function setImage(i,src,id){ // scrolling past a video should not start work on it
+  clearTimeout(settling.get(i));
+  if(media[id]?.ms!=null||id.includes('-'))settling.set(i,setTimeout(()=>i.src=src,150));else i.src=src;
+}
+function swapBar(orig,place){
+  const b=el('div','swap');b.title='Scroll over the photo to swap it for others taken within 30 minutes';
   b.append(button('','‹',()=>swap(orig,place,-1)),el('span'),button('','›',()=>swap(orig,place,1)));
-  b.children[0].setAttribute('aria-label','Earlier in burst');b.children[2].setAttribute('aria-label','Later in burst');return b;
+  b.children[0].setAttribute('aria-label','Earlier photo');b.children[2].setAttribute('aria-label','Later photo');return b;
 }
-function drawBurst(b,orig,place){
-  const list=choices(orig,place),now=shown(orig,place),at=list.indexOf(now),s=media[orig]&&media[now].time-media[orig].time;
+const offset=s=>{const a=Math.abs(s),t=Math.round(a);return (s<0?'−':'+')+(a<59.95?`${a.toFixed(1)} s`:`${Math.floor(t/60)} min ${t%60} s`)};
+function drawSwap(b,orig,place){
+  const list=choices(orig,place),now=shown(orig,place),at=list.indexOf(now),s=timeOf(now)-timeOf(orig);
   b.hidden=list.length<2;if(b.hidden)return;
-  b.children[1].textContent=`${at+1} of ${list.length} in burst`+(now===orig?'':` · ${s<0?'−':'+'}${Math.abs(s).toFixed(1)} s`);
+  b.children[1].textContent=`${at+1} of ${list.length} nearby`+(now===orig?'':' · '+offset(s));
   b.children[0].disabled=!at;b.children[2].disabled=at===list.length-1;
 }
 // The wheel swaps only after the mouse has moved onto a photo, so scrolling the page past photos never does.
@@ -218,9 +238,9 @@ function tile(orig,list,place='',rank=''){
     b.onclick=()=>open(list.filter(info),orig,place);
   }
   const t=el('div','tools');t.append(button('lock','',()=>toggle(f.dataset.id)),button('star','',()=>star(f.dataset.id)),button('ban','',()=>ban(f.dataset.id)));f.append(b);
-  if(burst[orig])f.append(burstBar(orig,place));f.append(t);
+  if(p)f.append(swapBar(orig,place));f.append(t);
   if(p){
-    if(p.video)t.append(button('pick','',()=>pickFrames(p.pid)));
+    t.append(button('pick','',()=>pickFrames(f.dataset.id.split('-')[0])));
     const c=el('select','cat');c.setAttribute('aria-label','Category');c.onchange=()=>tag(f.dataset.id,c.value);t.append(c);
     f.append(el('figcaption','',rank+p.label));
   }
@@ -236,13 +256,13 @@ function options(select,id){
 }
 function marks(){ // locks, stars and categories are shared, so repaint them everywhere at once
   $$('figure').forEach(f=>{
-    const {orig,place,rank}=f.dataset,see=shown(orig,place),bar=f.querySelector('.burst');
-    if(see!==f.dataset.id){ // another photo of the burst is shown here now
+    const {orig,place,rank}=f.dataset,see=shown(orig,place),bar=f.querySelector('.swap');
+    if(see!==f.dataset.id){ // another photo is shown here now
       const p=info(see),i=f.querySelector('.pic img');f.dataset.id=see;
-      if(i){i.parentNode.style.aspectRatio=p.ratio;i.parentNode.title=p.name;i.alt=p.label;i.dataset.src='/thumb/'+see;if(i.src)i.src=i.dataset.src}
+      if(i){i.parentNode.style.aspectRatio=p.ratio;i.parentNode.title=p.name;i.alt=p.label;i.dataset.src='/thumb/'+see;if(i.src)setImage(i,i.dataset.src,see)}
       f.querySelector('figcaption').textContent=rank+p.label;
     }
-    if(bar)drawBurst(bar,orig,place);
+    if(bar)drawSwap(bar,orig,place);
     const id=f.dataset.id,on=locked(id),s=starred(id),l=f.querySelector('.lock'),t=f.querySelector('.star');
     f.classList.toggle('on',on);l.textContent=on?'Unlock':'Lock';l.setAttribute('aria-pressed',on);
     l.hidden=!on&&(!media[id.split('-')[0]]||!!state.frames[id]);
@@ -252,20 +272,21 @@ function marks(){ // locks, stars and categories are shared, so repaint them eve
     f.classList.toggle('banned',x);b.textContent=x?'Unban':'Ban';b.setAttribute('aria-pressed',x);b.hidden=!x&&!media[id.split('-')[0]];
     if(x)l.hidden=true;
     const k=f.querySelector('.pick'),n=state.frames[id.split('-')[0]]?.length,c=f.querySelector('.cat');
+    if(k)k.hidden=media[id.split('-')[0]].ms==null;
     if(k)k.textContent=n?`${count(n,'frame')} picked`:'Pick frames';
     if(c)options(c,id);
   });
   $$('#pair>div').forEach(d=>{
     const see=shown(d.dataset.orig),i=d.querySelector('img');
-    if(see!==d.dataset.id){d.dataset.id=see;i.src='/peek/'+see;i.alt=d.querySelector('.label').textContent=info(see).label}
-    drawBurst(d.querySelector('.burst'),d.dataset.orig,'');
+    if(see!==d.dataset.id){d.dataset.id=see;setImage(i,'/peek/'+see,see);i.alt=d.querySelector('.label').textContent=info(see).label}
+    drawSwap(d.querySelector('.swap'),d.dataset.orig,'');
   });
   $('#bursts').checked=state.bursts;counts();
 }
 function counts(){
-  let photos=0,videos=0,frames=0;
+  let photos=0,videos=0,frames=0;const undated=Object.values(media).filter(p=>p.undated).length;
   for(const [id,p] of Object.entries(media))p.ms==null?photos++:(videos++,frames+=state.frames[id]?.length||0);
-  $('#info').textContent=[count(photos,'photo'),videos&&count(videos,'video'),frames&&`${count(frames,'frame')} picked`,
+  $('#info').textContent=[count(photos,'photo'),videos&&count(videos,'video'),frames&&`${count(frames,'frame')} picked`,undated&&`${undated} without a date`,
     state.banned.filter(info).length&&`${state.banned.filter(info).length} banned`,skipped.heic&&`${skipped.heic} HEIC skipped`,skipped.video&&`${count(skipped.video,'video')} skipped (needs ffmpeg)`,
     skipped.broken&&`${skipped.broken} unreadable`,`Cache ${size(cache)}`].filter(Boolean).join(' · ');
 }
@@ -316,10 +337,10 @@ function addedSet(){
 }
 function drawAll(){
   const f=$('#filter'),old=f.value||'all';
-  f.replaceChildren(...[['all','everything'],['photos','photos only'],['videos','videos only'],['starred','starred'],['none','no category'],['banned','banned'],
+  f.replaceChildren(...[['all','everything'],['photos','photos only'],['videos','videos only'],['starred','starred'],['none','no category'],['banned','banned'],['undated','without a date'],
     ...state.cats.map(c=>['c'+c.id,c.name])].map(([v,t])=>new Option(t,v)));
   f.value=old;if(!f.value)f.value='all';
-  const v=f.value,test={all:()=>true,photos:i=>!info(i).video,videos:i=>info(i).video&&!info(i).frame,starred,none:i=>!owntag(i),banned:()=>true}[v]||(i=>'c'+owntag(i)===v);
+  const v=f.value,test={all:()=>true,photos:i=>!info(i).video,videos:i=>info(i).video&&!info(i).frame,starred,none:i=>!owntag(i),undated:i=>info(i).undated,banned:()=>true}[v]||(i=>'c'+owntag(i)===v);
   const ids=[...new Set([...Object.keys(media).flatMap(i=>[i,...(state.frames[i]||[]).map(ms=>`${i}-${ms}`)]),
     ...state.starred.filter(info),...state.banned.filter(info)])].filter(i=>banned(i)===(v==='banned')&&test(i)).sort((a,b)=>info(a).time-info(b).time);
   $('#shown').textContent=`${ids.length} shown`;
@@ -339,11 +360,11 @@ let where='';const current=()=>shown(view[at],where);
 function open(list,orig,place){view=list;where=place;at=list.indexOf(orig);$('#view').showModal();show()}
 function show(){
   Object.assign($('#view').dataset,{orig:view[at],place:where});
-  $('#viewburst').replaceChildren(...burst[view[at]]?[burstBar(view[at],where)]:[]);
-  $('#view img').src='/large/'+current();controls();
+  $('#viewswap').replaceChildren(swapBar(view[at],where));
+  setImage($('#view img'),'/large/'+current(),current());controls();
 }
 function controls(){
-  const bar=$('#viewburst .burst');if(bar)drawBurst(bar,view[at],where);
+  const bar=$('#viewswap .swap');if(bar)drawSwap(bar,view[at],where);
   const id=current(),l=locked(id),s=starred(id);
   $('#when').textContent=`${at+1} of ${view.length} · ${info(id).label}`;
   $('#hold').textContent=l?'Unlock':'Lock';$('#hold').className=l?'held':'';$('#hold').hidden=banned(id)||!l&&!!state.frames[id];
@@ -445,7 +466,7 @@ async function drawFaceoff(){
   $('#left').textContent=!m.items?'Nothing to choose between here yet.':done?'Finished':`About ${count(m.left,'choice')} left between ${count(m.items,'photo')}`;
   $('#pair').replaceChildren(...(m.pair||[]).map((id,k)=>{
     const see=shown(id),d=el('div'),b=button('','',()=>choose(k)),i=el('img');Object.assign(d.dataset,{orig:id,place:'',id:see});i.src='/peek/'+see;i.alt=info(see).label;
-    b.style.width='100%';b.append(i);const p=el('p','tools'),x=button('','Ban',()=>ban(d.dataset.id));p.append(el('span','label',info(see).label),burstBar(id,''));p.style.flexWrap='wrap';p.style.justifyContent='center';p.style.alignItems='center';x.title=BAN;p.append(x);d.append(b,p);return d}));
+    b.style.width='100%';b.append(i);const p=el('p','tools'),x=button('','Ban',()=>ban(d.dataset.id));p.append(el('span','label',info(see).label),swapBar(id,''));p.style.flexWrap='wrap';p.style.justifyContent='center';p.style.alignItems='center';x.title=BAN;p.append(x);d.append(b,p);return d}));
   $('#undo').disabled=!m.undo;$('#savetop').hidden=!done||!m.ranked.length;
   $('#rankhead').textContent=m.locked.length?`Top ${need} so far, plus ${m.locked.length} locked`:'Top 10 so far';
   $('#ranked').replaceChildren(...m.ranked.map((id,k)=>tile(id,m.ranked,'',`#${k+1} · `)));
@@ -472,5 +493,5 @@ $$('header .go').forEach(b=>b.onclick=async()=>{
   $$('header .go').forEach(x=>x.disabled=false);
 });
 $('#bursts').onchange=async()=>{await post('/api/bursts',{on:$('#bursts').checked});marks();if(tab==='faceoff')drawFaceoff()};
-call('/api/all').then(d=>{if(!d)return;media=d.media;for(const b of d.bursts)for(const i of b)burst[i]=b;state=d.state;skipped=d.skipped;drawSets();drawLocked();showTab('sets')});
+call('/api/all').then(d=>{if(!d)return;media=d.media;range=d.range;order=Object.keys(media).filter(i=>!media[i].undated);order.longest=Math.max(0,...order.map(i=>(media[i].ms||0)/1000));state=d.state;skipped=d.skipped;drawSets();drawLocked();showTab('sets')});
 </script></html>

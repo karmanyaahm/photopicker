@@ -12,7 +12,7 @@ small JPEG thumbnails in cache/, saved the first time each is shown.
 """
 import argparse, hashlib, io, itertools, json, math, os, random, re, shutil, subprocess, sys, threading, time, webbrowser
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -26,9 +26,8 @@ VIDEO = {'.mp4', '.mov', '.m4v', '.webm', '.mkv', '.3gp', '.avi'}
 try:
     import pillow_heif
     pillow_heif.register_heif_opener()
-    TYPES |= HEIC
 except ImportError:
-    pass
+    pillow_heif = None    # some .heic files are really JPEGs, so they are tried anyway
 
 
 # ---------- picking ----------
@@ -38,6 +37,7 @@ except ImportError:
 
 EVENT_GAP = 3 * 3600    # a quiet gap this long starts a new event
 BURST_GAP = 5           # photos this close together are one burst
+SWAP_RANGE = 30 * 60    # a photo can be swapped for others taken this long before or after it
 
 
 class Context:
@@ -186,6 +186,17 @@ def name_date(name):
             pass
 
 
+def zone(text):
+    """timezone from EXIF like '+00:00', or None to mean this computer's own."""
+    m = re.fullmatch(r'([+-])(\d\d):([0-5]\d)', str(text or '').strip('\0 '))
+    if m and int(m[2]) <= 14:
+        minutes = int(m[2]) * 60 + int(m[3])
+        return timezone(timedelta(minutes=-minutes if m[1] == '-' else minutes))
+
+
+# A file's modification date only says when it was last copied, so a file with no
+# other date is marked undated. It still has that date, for a place in the list.
+
 def read_photo(path):
     with Image.open(path) as im:
         exif, (w, h) = im.getexif(), im.size
@@ -193,17 +204,21 @@ def read_photo(path):
         w, h = h, w
     when = None
     details = exif.get_ifd(0x8769)
-    for value, fraction in ((details.get(0x9003), details.get(0x9291)), (exif.get(0x0132), None)):
+    for value, fraction, offset in ((details.get(0x9003), details.get(0x9291), details.get(0x9011) or details.get(0x9010)),
+                                    (exif.get(0x0132), None, details.get(0x9010))):
         try:
-            when = datetime.strptime(str(value).strip('\0 '), '%Y:%m:%d %H:%M:%S').timestamp()
+            when = datetime.strptime(str(value).strip('\0 '), '%Y:%m:%d %H:%M:%S').replace(tzinfo=zone(offset)).timestamp()
             digits = str(fraction or '').strip('\0 ')
             when += float('0.' + digits) if digits.isdecimal() and digits.isascii() else 0
             break
         except (ValueError, OverflowError, OSError):
             pass
+    info = {'ratio': round(w / h, 3)}
     if when is None:
-        when = (name_date(path.name) or [path.stat().st_mtime])[0]
-    return {'time': when, 'ratio': round(w / h, 3)}
+        named = name_date(path.name)
+        when = named[0] if named else path.stat().st_mtime
+        info['undated'] = not named
+    return {'time': when, **info}
 
 
 def read_video(path):
@@ -226,9 +241,10 @@ def read_video(path):
                 when = made.replace(tzinfo=timezone.utc).timestamp()
         except (KeyError, ValueError):
             pass
+    undated = when is None and not named
     if when is None:
         when = named[0] if named else path.stat().st_mtime
-    return {'time': when, 'ratio': round(w / h, 3), 'ms': int(float(fmt['duration']) * 1000)}
+    return {'time': when, 'undated': undated, 'ratio': round(w / h, 3), 'ms': int(float(fmt['duration']) * 1000)}
 
 
 def scan(folder, skip=()):
@@ -242,10 +258,8 @@ def scan(folder, skip=()):
             ext = os.path.splitext(name)[1].lower()
             if name.startswith('.'):
                 continue
-            if ext in TYPES or ext in VIDEO and have_ffmpeg:
+            if ext in TYPES | HEIC or ext in VIDEO and have_ffmpeg:
                 paths.append(Path(root, name))
-            elif ext in HEIC:
-                skipped['heic'] += 1
             elif ext in VIDEO:
                 skipped['video'] += 1
 
@@ -260,7 +274,14 @@ def scan(folder, skip=()):
 
     with ThreadPoolExecutor(8) as pool:
         items = list(pool.map(read, paths))
-    skipped['broken'] = items.count(None)
+    failed = [p for p, i in zip(paths, items) if i is None]
+    skipped['heic'] = sum(p.suffix.lower() in HEIC for p in failed) if not pillow_heif else 0
+    skipped['broken'] = len(failed) - skipped['heic']
+    # The video half of a Live Photo often has no date, but its photo does.
+    dates = {p.with_suffix(''): i['time'] for p, i in zip(paths, items) if i and 'ms' not in i and not i.get('undated')}
+    for p, i in zip(paths, items):
+        if i and 'ms' in i and i['undated'] and p.with_suffix('') in dates:
+            i.update(time=dates[p.with_suffix('')], undated=False)
     return sorted(filter(None, items), key=lambda p: (p['time'], p['name'])), skipped
 
 
@@ -318,10 +339,6 @@ class Store:
             d.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.media, self.skipped = scan(folder, (data, self.thumbs))
         self.byid = {p['id']: p for p in self.media}
-        photos = [p['id'] for p in self.media if 'ms' not in p]
-        self.bursts = [b for b in split(photos, lambda a, b: self.byid[b]['time'] - self.byid[a]['time'] > BURST_GAP)
-                       if len(b) > 1]
-        self.burst = {i: b for b in self.bursts for i in b}
         self.file = data / (hashlib.sha1(os.fsencode(folder)).hexdigest()[:16] + '.json')
         self.cache_bytes = sum(e.stat().st_size for e in os.scandir(self.thumbs))
         self.mutex = threading.Lock()
@@ -352,6 +369,10 @@ class Store:
             return None
         return p, int(ms) if ms else None
 
+    def dated(self, item):
+        found = self.find(item)
+        return bool(found) and not found[0].get('undated')
+
     def when(self, item):
         p, ms = self.find(item)
         return p['time'] + (ms or 0) / 1000, p['name'], ms or 0
@@ -371,7 +392,7 @@ class Store:
     def is_banned(item, banned):
         return item in banned or item.split('-')[0] in banned    # a banned video takes its frames along
 
-    # A shift shows another photo of the same burst in place of the original:
+    # A shift shows another item from around the same time in place of the original:
     #     {original: {'seconds': -3.2, 'photo': the one shown}}
     # Each set has its own. state['shifts'] holds those made outside a set, and
     # new sets start with them.
@@ -399,11 +420,18 @@ class Store:
             state['shifts'].pop(i, None)
         state['locked'] = shown
 
+    def release(self, state, gone):
+        """Drop locks and swaps that show an item for which gone(item) is true."""
+        state['locked'] = [i for i in state['locked'] if not gone(self.shown(state, i))]
+        if any(gone(i) for i in state['locked']):    # the original goes, what it shows stays
+            self.settle_locks(state)
+        state['shifts'] = {i: s for i, s in state['shifts'].items() if not gone(i) and not gone(s['photo'])}
+
     def shift(self, item, to, number=None):
         with self.mutex:
             state = self.load()
-            if to not in self.burst.get(item, []):
-                raise ValueError('Those photos are not in the same burst.')
+            if not self.dated(item) or not self.dated(to) or abs(self.when(item)[0] - self.when(to)[0]) > SWAP_RANGE:
+                raise ValueError('Those photos were not taken close enough together.')
             if number is None:
                 shifts = state['shifts']
             else:
@@ -421,12 +449,15 @@ class Store:
         def tag(item):    # a frame has its video's category unless given its own
             item = self.shown(state, item)
             return state['tags'].get(item) or state['tags'].get(item.split('-')[0])
-        return Context(lambda i: self.when(i)[0], lambda i: 'ms' not in self.find(i)[0], state['cats'], tag)
+        return Context(lambda i: self.when(i)[0], lambda i: 'ms' not in self.find(i)[0] and self.dated(i), state['cats'], tag)
 
     def generate(self, mode):
         with self.mutex:
             state = self.load()
             items, locked = self.pool(state)
+            if mode in ('fair', 'event', 'time'):    # undated files have no place on a timeline
+                dated = [i for i in items if self.dated(i)]
+                items = dated if len(set(dated) - locked) >= SIZE else items
             photos = pick(mode, items, locked, self.context(state), state['bursts'])
             if not photos:
                 raise ValueError('Every photo is locked or banned.')
@@ -499,11 +530,7 @@ class Store:
                 if not self.find(item):
                     raise ValueError('That photo is no longer in the folder.')
                 state['banned'].append(item)
-                # Locks follow the photo they show, and nothing may stand in with a banned one.
-                state['locked'] = [i for i in state['locked'] if not self.is_banned(self.shown(state, i), [item])]
-                if any(self.is_banned(i, [item]) for i in state['locked']):
-                    self.settle_locks(state)
-                state['shifts'] = {i: s for i, s in state['shifts'].items() if item not in (i, s['photo'])}
+                self.release(state, lambda i: self.is_banned(i, [item]))
             self.save(state)
             return state
 
@@ -578,7 +605,7 @@ class Store:
                 del state['frames'][pid]
             # Picked frames replace the whole video, and a removed frame is gone.
             drop = pid if on else f'{pid}-{ms}'
-            state['locked'] = [i for i in state['locked'] if i != drop]
+            self.release(state, lambda i: i == drop)
             self.save(state)
             return state
 
@@ -681,8 +708,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/':
             self.reply(Path(__file__).with_name('page.html').read_bytes(), 'text/html; charset=utf-8')
         elif path == '/api/all':
-            media = {p['id']: {k: p[k] for k in ('name', 'time', 'ratio', 'ms') if k in p} for p in s.media}
-            self.reply({'media': media, 'bursts': s.bursts, 'skipped': s.skipped, 'state': s.public(s.load())})
+            media = {p['id']: {k: p[k] for k in ('name', 'time', 'ratio', 'ms', 'undated') if k in p} for p in s.media}
+            self.reply({'media': media, 'range': SWAP_RANGE, 'skipped': s.skipped, 'state': s.public(s.load())})
         elif path == '/api/cache':
             self.reply(s.cache_bytes)
         elif path in ('/api/faceoff/all', '/api/faceoff/sets', '/api/faceoff/starred'):

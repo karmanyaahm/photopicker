@@ -33,11 +33,13 @@ Each button makes a new set of 10 in date order. Every set is kept.
 
 **Collapse bursts** works with every mode. Photos taken within 5 seconds of each other then share one chance.
 
+Dates come from the photo itself, including its timezone, or from the file name. Modification dates are ignored, since copying files changes them. Files with no other date are marked "No date" and are left out of the three timeline modes: chronological fair, one per event and equal time.
+
 ## Other things it does
 
 - **Lock** a photo to keep it as one of your 10. New sets then only use other photos, so you keep seeing new ones. The face-off fills the spots that are left.
 - **Star** a photo as a note to yourself. It doesn't affect the sets.
-- **Scroll** over a photo from a burst to swap it for the one just before or after. The original is remembered, and each set keeps its own swaps.
+- **Scroll** over a photo to swap it for other photos or videos taken up to 30 minutes before or after. The original is remembered, and each set keeps its own swaps.
 - **Ban** a photo to leave it out of every new set and the face-off. The file isn't deleted, and you can bring it back from the banned list in All photos.
 - **Videos** show as a grid of 4 frames, one from each quarter. Pick any frames you like and each one counts as its own photo.
 
